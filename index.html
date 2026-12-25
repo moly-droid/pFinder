@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Übungsfahrt</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<style>
+:root{--bg:#eef1f4;--fg:#14212e;--sig:#ffcc00;--warn:#c4161c;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#17222d;--fg:#eef1f4;--warn:#e5484d}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:16px/1.4 "Overpass",system-ui,sans-serif}
+#map{flex:1;min-height:45%}
+#panel{max-height:52%;overflow:auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:6px solid var(--sig)}
+button,input{font:inherit;padding:10px 14px;border-radius:6px;border:2px solid var(--fg);background:var(--bg);color:var(--fg);margin:4px 4px 4px 0}
+button.main{background:var(--sig);border-color:var(--sig);color:#14212e;font-weight:700}
+input{width:100%}
+#warn{display:none;background:var(--warn);color:#fff;font-weight:700;padding:12px;text-align:center}
+#qr img{background:#fff;padding:8px;max-width:100%}
+li{margin:4px 0}
+.big{font-size:1.5rem;font-weight:700;margin:4px 0}
+.num{background:var(--sig);color:#14212e;border:2px solid #14212e;border-radius:50%;font-weight:700;text-align:center;line-height:24px}
+</style>
+</head>
+<body>
+<div id="warn" role="alert">Du hast die Route verlassen. Kehre zur blauen Linie zurück.</div>
+<div id="map"></div>
+<div id="panel"></div>
+<script>
+const $=id=>document.getElementById(id), panel=$('panel');
+const map=L.map('map').setView([51.16,10.45],6);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const layer=L.layerGroup().addTo(map);
+let ex={n:'Neue Übung',p:[]}, route=[], exact=false, req=0;
+
+function el(tag,text,parent=panel,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;parent.appendChild(e);return e}
+function btn(text,fn,cls){const b=el('button',text,panel,cls);b.onclick=fn;return b}
+
+async function draw(){
+  const mine=++req;
+  layer.clearLayers();
+  let s=0;
+  ex.p.forEach(p=>{
+    if(p.i!==undefined) L.marker([p.a,p.o],{icon:L.divIcon({className:'num',html:String(++s),iconSize:[28,28]})}).addTo(layer);
+    else L.circleMarker([p.a,p.o],{radius:6,color:'#14212e'}).addTo(layer);
+  });
+  let line=ex.p.map(p=>[p.a,p.o]), ok=false;
+  if(line.length>1){
+    try{
+      const r=await fetch('https://router.project-osrm.org/route/v1/driving/'+ex.p.map(p=>p.o+','+p.a).join(';')+'?overview=full&geometries=geojson');
+      const j=await r.json();
+      line=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]);ok=true;
+    }catch(e){}
+  }
+  if(mine!==req)return;
+  route=line;exact=ok;
+  L.polyline(route,{color:'#1565d8',weight:6,dashArray:ok?null:'8 8'}).addTo(layer);
+}
+
+/* Planung */
+let mode='station';
+function plan(){
+  panel.textContent='';
+  el('div','Tippe auf die Karte, um Punkte in Fahrreihenfolge zu setzen.');
+  const name=el('input','');name.value=ex.n;name.oninput=()=>ex.n=name.value;name.setAttribute('aria-label','Name der Übung');
+  btn('Station',()=>{mode='station';plan()},mode==='station'?'main':'');
+  btn('Zwischenpunkt',()=>{mode='via';plan()},mode==='via'?'main':'');
+  btn('Letzten Punkt löschen',()=>{ex.p.pop();draw();plan()});
+  let s=0;
+  ex.p.filter(p=>p.i!==undefined).forEach(p=>{
+    const f=el('input','');f.value=p.i;f.placeholder='Anweisung für Station '+(++s);f.setAttribute('aria-label',f.placeholder);
+    f.oninput=()=>p.i=f.value;
+  });
+  btn('QR-Code erstellen',share,'main');
+}
+map.on('click',e=>{
+  if(run){ if(run.sim) position(e.latlng.lat,e.latlng.lng); return }
+  const p={a:+e.latlng.lat.toFixed(5),o:+e.latlng.lng.toFixed(5)};
+  if(mode==='station')p.i='';
+  ex.p.push(p);draw();plan();
+});
+function share(){
+  if(!ex.p.some(p=>p.i!==undefined))return alert('Setze zuerst mindestens eine Station.');
+  const url=location.href.split('#')[0]+'#'+encodeURIComponent(JSON.stringify(ex));
+  plan();
+  const box=el('div','');box.id='qr';
+  try{const q=qrcode(0,'L');q.addData(url);q.make();box.innerHTML=q.createImgTag(4,8)}
+  catch(e){box.textContent='Die Übung ist zu groß für einen QR-Code. Kürze die Anweisungen.'}
+  btn('Link kopieren',()=>navigator.clipboard.writeText(url));
+  btn('Selbst abfahren',intro);
+  box.scrollIntoView();
+}
+
+/* Teilnehmer */
+let run=null;
+function intro(){
+  panel.textContent='';
+  el('div',ex.n,panel,'big');
+  el('div','Bediene das Handy nur im Stand und lass den Bildschirm an.');
+  btn('Übung starten',()=>start(false),'main');
+  btn('Am Tisch testen',()=>start(true));
+}
+function say(t){if('speechSynthesis'in window){const u=new SpeechSynthesisUtterance(t);u.lang='de-DE';speechSynthesis.speak(u)}}
+function start(sim){
+  run={sim,next:0,stations:ex.p.filter(p=>p.i!==undefined),off:false,at:false,me:null};
+  say('Übung gestartet');status();
+  if(navigator.wakeLock)navigator.wakeLock.request('screen').catch(()=>{});
+  if(!sim)navigator.geolocation.watchPosition(
+    p=>position(p.coords.latitude,p.coords.longitude,p.coords.accuracy),
+    ()=>{panel.textContent='Kein Standort. Erlaube den Zugriff im Browser und lade die Seite neu.'},
+    {enableHighAccuracy:true});
+}
+function status(dist){
+  panel.textContent='';
+  const st=run.stations[run.next];
+  if(!st){el('div','Übung abgeschlossen',panel,'big');return}
+  el('div','Station '+(run.next+1)+' von '+run.stations.length,panel,'big');
+  if(run.at){
+    el('p',st.i||'Keine Anweisung.',panel,'big');
+    btn('Erledigt, weiter',()=>{run.at=false;run.next++;status()},'main');
+  }else el('div',dist!==undefined?Math.round(dist)+' m Luftlinie':run.sim?'Tippe auf die Karte, um deine Position zu setzen.':'Standort wird gesucht …');
+  if(!exact)el('div','Route nicht berechnet, deshalb ohne Abweichungswarnung.');
+}
+function toSegment(p,a,b){
+  const x=map.project(p,18),u=map.project(a,18),v=map.project(b,18);
+  return map.distance(p,map.unproject(L.LineUtil.closestPointOnSegment(x,u,v),18));
+}
+function position(a,o,acc=0){
+  const here=L.latLng(a,o);
+  if(!run.me){run.me=L.circleMarker(here,{radius:9,color:'#fff',fillColor:'#c4161c',fillOpacity:1}).addTo(map);map.setView(here,16)}
+  else{run.me.setLatLng(here);map.panTo(here)}
+  const st=run.stations[run.next];
+  if(!st||acc>100)return;
+  const d=map.distance(here,[st.a,st.o]);
+  /* Warnung erst ab der ersten Station, die Anfahrt ist frei */
+  const off=exact&&run.next>0&&!run.at&&route.slice(1).every((b,i)=>toSegment(here,route[i],b)>50+acc);
+  if(off&&!run.off){say('Du hast die Route verlassen');navigator.vibrate&&navigator.vibrate(500)}
+  run.off=off;$('warn').style.display=off?'block':'none';
+  if(run.at)return;
+  if(d<50){run.at=true;say(st.i||'Station erreicht')}
+  status(d);
+}
+
+async function init(){
+  let shared=false;
+  if(location.hash.length>1){
+    try{ex=JSON.parse(decodeURIComponent(location.hash.slice(1)));shared=true}
+    catch(e){alert('Der Link ist unvollständig. Scanne den QR-Code erneut.')}
+  }
+  if(shared){
+    await draw();map.fitBounds(L.latLngBounds(ex.p.map(p=>[p.a,p.o])),{maxZoom:15});intro();
+  }else{
+    plan();
+    navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>map.setView([p.coords.latitude,p.coords.longitude],14),()=>{});
+  }
+}
+init();
+</script>
+</body>
+</html>
